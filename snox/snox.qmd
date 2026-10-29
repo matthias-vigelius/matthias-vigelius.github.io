@@ -1,0 +1,245 @@
+---
+title: "Analysis of SnOx example"
+
+filters:
+- diagram
+
+format:
+  revealjs: 
+    slide-number: true
+    preview-links: auto
+    theme: moon
+    logo: images/fluxim.png
+    embed-resources: true
+
+diagram:
+  engine:
+    tikz:
+      header-includes: |
+          \usetikzlibrary{shapes.geometric, arrows, backgrounds, positioning, quotes}
+---
+
+## Two layer system
+
+```{python}
+import matplotlib.pyplot as plt
+import numpy as np
+
+x_left = np.mgrid[0:45:45j]
+x_right = np.mgrid[45:65:20j]
+with plt.xkcd():
+   fig, (ax1, ax2) = plt.subplots(1,2, figsize=(10, 4))
+
+   ax1.set_yticks([])
+   ax1.plot(x_left, -0.8 + 0.3/45.*x_left)
+   ax1.plot(x_right, -1 + 0.5/45.*x_right)
+   ax1.vlines(45, -0.8, -0.2, linestyles='dashed')
+
+
+   ax1.plot(x_left, -0.3*np.ones_like(x_left))
+   ax1.plot(x_right, -0.3*np.ones_like(x_right))
+
+   ax1.set_xlabel('position [nm]')
+   ax1.set_ylabel('potential')
+
+   ax1a = ax1.twinx()
+   ax1a.set_ylabel('current')
+   ax1a.set_yticks([])
+
+   ax1.annotate(r"$\epsilon_l$", xy=(20,-0.25))
+   ax1.annotate(r"$\epsilon_r$", xy=(55,-0.25))
+   ax1.annotate(r"$J$", xy=(0,-0.8), xytext=(0, -0.65), arrowprops=dict(arrowstyle='->', shrinkA=5))
+   ax1.annotate(r"$\psi = 0$", xy=(65,-0.3), xytext=(55, -0.45), arrowprops=dict(arrowstyle='->', shrinkA=5))
+
+   ax1.plot(45, -0.3, 'o', markersize=10, markerfacecolor='none', markeredgecolor='black')
+   ax1.annotate("CC", xy=(45,-0.3), xytext=(-15, 10), textcoords='offset points', ha='center', va='bottom')
+
+   ax1.plot(45, -0.5, 'o', markersize=10, markerfacecolor='none', markeredgecolor='black')
+   ax1.annotate(r"$\boldsymbol{D}$/$\psi$", xy=(45,-0.5), xytext=(-20, 10), textcoords='offset points', ha='center', va='bottom')
+
+
+   ax2.set_yticks([])
+   ax2.vlines(45, -0.8, -0.2, linestyles='dashed')
+
+   ax2.set_xlabel('position [nm]')
+   ax2.set_ylabel(r"$n$")
+   ax2a = ax2.twinx()
+   ax2a.set_ylabel(r"$p$")
+   ax2a.set_yticks([])
+
+   ax2.plot(x_left, -0.3*np.ones_like(x_left), "b")
+   ax2.plot(x_right, -0.8*np.ones_like(x_right), "b")
+
+   ax2.plot(x_left, -0.8*np.ones_like(x_left), "r")
+   ax2.plot(x_right, -0.3*np.ones_like(x_right), "r")
+
+   ax2.annotate(r"$N_D$", xy=(20,-0.25))
+   ax2.annotate(r"$N_A$", xy=(55,-0.25))
+
+
+   ax2.annotate(r"$p_l$", xy=(0,-0.8), xytext=(0, -0.65), arrowprops=dict(arrowstyle='->', shrinkA=5))
+   ax2.annotate(r"$n_r$", xy=(65,-0.8), xytext=(63, -0.65), arrowprops=dict(arrowstyle='->', shrinkA=5))
+
+   ax2.annotate(r"$n_l$", xy=(0,-0.3), xytext=(0, -0.45), arrowprops=dict(arrowstyle='->', shrinkA=5))
+   ax2.annotate(r"$p_r$", xy=(65,-0.3), xytext=(63, -0.45), arrowprops=dict(arrowstyle='->', shrinkA=5))
+
+   ax2.plot(45, -0.3, 'o', markersize=10, markerfacecolor='none', markeredgecolor='black')
+   ax2.annotate("QFL(n)", xy=(45,-0.3), xytext=(-15, 10), textcoords='offset points', ha='center', va='bottom')
+
+   ax2.plot(45, -0.8, 'o', markersize=10, markerfacecolor='none', markeredgecolor='black')
+   ax2.annotate("QFL(p)", xy=(45,-0.8), xytext=(-15, 10), textcoords='offset points', ha='center', va='bottom')
+
+   plt.show()
+```
+
+* six BC: $J$, $psi_r$, $n_{l/r}$, $p_{l/r}$.
+* six IC: CC(n), CC(p), $\boldsymbol{D}$, $\psi$, QFL(n), QFL(p).
+
+
+## Poisson step
+
+$$
+\begin{aligned}
+\epsilon^\mathrm{left} \lambda^2 \psi^{\prime\prime\,\mathrm{left}}(x) &= \color{#b58900}{\underbrace{\color{#93a1a1}{-N_d^\mathrm{left} + n_0^\mathrm{left} - p_0^\mathrm{left}}}_{=0}} \\
+\epsilon^\mathrm{right} \lambda^2 \psi^{\prime\prime\,\mathrm{right}}(x) &= \color{#b58900}{\underbrace{\color{#93a1a1}{N_a^\mathrm{right} + n_0^\mathrm{right} - p_0^\mathrm{right}}}_{=0}} \\
+\end{aligned}
+$$
+
+
+$$
+\begin{aligned}
+\psi^{\prime\,\mathrm{left}}(0) &= j_0 &\qquad \psi^\mathrm{right}(L) &= 0 \\
+\psi^\mathrm{left}(x_i) &= \psi^\mathrm{right}(x_i) &\qquad \epsilon^\mathrm{left} \psi^{\prime\,\mathrm{left}}(x_i) &= \epsilon^\mathrm{right} \psi^{\prime\,\mathrm{right}}(x_i)
+\end{aligned}
+$$
+
+## Poisson step solution
+
+![](images/poisson_step_0_themed.png){fig-align="center" style="box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); border-radius: 4px;"}
+
+Differences come from Poisson damping and SG discretization for the current.
+
+## Electron step
+Constant field:
+
+$$
+\begin{aligned}
+-D^\mathrm{left}_n n^{\prime\,\mathrm{left}}(x) - E_0^\mathrm{left} \mu_n^\mathrm{left} n^\mathrm{left}(x) &= J_n^\mathrm{left} \\
+-D^\mathrm{right}_n n^{\prime\,\mathrm{right}}(x) - E_0^\mathrm{right} \mu_n^\mathrm{right} n^\mathrm{right}(x) &= J_n^\mathrm{right} \\
+\end{aligned}
+$$
+
+Boundary conditions/interface conditions:
+
+$$
+\begin{aligned}
+n^\mathrm{left}(0) &= n_0^\mathrm{left} & \qquad n^\mathrm{right}(L) &= n_0^\mathrm{right} \\
+J_n^\mathrm{left} &= J_n^\mathrm{right} & \qquad n^\mathrm{right}(x_i) &= Q n^\mathrm{left}(x_i)
+\end{aligned}
+$$
+
+## Electron step solution
+Implementing BC ($J_n^\mathrm{tot}$ is integration constant):
+
+$$
+\begin{aligned}
+n^\mathrm{left}(x) &= \left(n_0^\mathrm{left} - \frac{J_n^\mathrm{tot}}{D_n^\mathrm{left} \alpha^\mathrm{left}}\right) e^{\alpha^\mathrm{left} x} + \frac{J_n^\mathrm{tot}}{D_n^\mathrm{left} \alpha^\mathrm{left}} \\
+n^\mathrm{right}(x) &= n_0^\mathrm{right} e^{-\alpha^\mathrm{right}(1-x)} + \frac{J_n^\mathrm{tot}}{D_n^\mathrm{right} \alpha^\mathrm{right}} \left(1-e^{-\alpha^\mathrm{right}(1-x)} \right)
+\end{aligned}
+$$
+
+with
+
+$$
+\alpha = -\frac{E_0 \mu_n}{D_n} > 0.
+$$
+
+## Solution shape
+```{python}
+alphatest = 1
+jtest = 1e-9
+
+with plt.xkcd():
+   fig, ax = plt.subplots()
+
+   ax.set_yticks([])
+   ax.plot(x_left, np.exp(alphatest*x_left))
+   ax.plot(x_right, jtest*(1-np.exp(-alphatest*(1-x_right))))
+
+   ax.set_ylabel(r"$n$")
+   ax.set_xlabel('position [nm]')
+   ax.set_title("Electron density - not to scale!")
+
+   n_top = np.exp(alphatest*45)
+   n_bottom = jtest*(1-np.exp(-alphatest*(1-45)))
+   x_q = 47
+   q_pos = (x_q, 0.5*(n_top + n_bottom))
+   ax.text(*q_pos, r"$1/Q$", ha='center', va='center')
+   ax.annotate("", xy=(x_q, n_top), xytext=q_pos,
+               arrowprops=dict(arrowstyle='->', shrinkA=12))
+   ax.annotate("", xy=(x_q, n_bottom), xytext=q_pos,
+               arrowprops=dict(arrowstyle='->', shrinkA=12))
+
+   plt.show()
+```
+
+## Conditioning of the differential equation
+
+How strongly changes the solution when perturbed?
+
+$$
+\begin{aligned}
+\text{left boundary:} & \qquad \delta n(0) = 1  &\qquad   \delta n(L) &= 0 \\
+\text{right boundary:} & \qquad \delta n(0) = 0 & \qquad   \delta n(L) &= 1 \\
+\end{aligned}
+$$
+
+For the bulk, we have the Green's function
+
+$$
+\begin{aligned}
+F[\delta n, \delta n'] &= \delta(x-x_0) \\
+\delta n(0) &= 0 \\
+\delta n(L) &= 0
+\end{aligned}
+$$
+
+Directly translates to matrix condition.
+
+## Problematic conditioning
+Perturbations on the left boundary condition are exponentially amplified!
+
+Direct consequence of large electric field (i.e. large $\alpha$) *and* small $Q$.
+
+## Remedies
+
+* limit Poisson Newton step (might starve the solver)
+* $Q$ homotopy (difficult to implement, might not always help)
+* field-dependent permittivity (in Poisson equation)
+* field-dependent damping (in electron equation)
+
+## Formalism (Ascher 1987, 1989)
+$$
+\begin{aligned}
+\boldsymbol{y}'(x) &= \boldsymbol{A}(x) \boldsymbol{y} + \boldsymbol{q} \\
+\boldsymbol{B}_a \boldsymbol{y}(0) + \boldsymbol{B}_b \boldsymbol{y}(1) &= \boldsymbol{\beta}
+\end{aligned}
+$$
+
+Fundamental matrix and solution:
+
+$$
+\begin{aligned}
+\boldsymbol{Y}'(x) &= \boldsymbol{A} \boldsymbol{Y}(x)\qquad \Rightarrow \boldsymbol{Y} = e^{\boldsymbol{A} x}\\
+\boldsymbol{y}(x) &= \boldsymbol{Y} \boldsymbol{Q}^{-1} \boldsymbol{\beta} + \int_0^1 \boldsymbol{G}(x, \xi) \boldsymbol{q}(\xi)\ \mathrm{d}\xi.
+\end{aligned}
+$$
+
+## Outlook
+
+* Implemented field-dependent permittivity: => works for most sweep points
+* Solution is numerically unstable without trap current
+* Analysis can be formalized (Ascher 1995)
+* Solve fully-coupled system with recombination over homogeneous background
+
+

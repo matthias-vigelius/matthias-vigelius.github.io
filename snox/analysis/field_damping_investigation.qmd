@@ -1,0 +1,511 @@
+---
+title: "Field Damping and the Gummel → Newton Handoff"
+subtitle: "SnOx_no_trap_62: what the damping term does, and why the coupled Newton solver still diverges"
+format:
+  html:
+    toc: true
+    code-fold: show
+    embed-resources: true
+jupyter: python3
+---
+
+## 1. The field damping mechanism
+
+The damping is an extra term added to the discretized Poisson equation, active only while
+`SystemOfEquations::includePoissonDamping()` is set (the Gummel-split Poisson sub-solve only).
+Implemented in `Physics::Poisson::get_Fpoisson_bulk` / `get_dFpoisson_dpotential_damping_bulk`
+(`PhysicsPoisson.cpp`).
+
+Let $E(x)$ be the electric field ($E = -d\psi/dx$) and define a soft, saturating, field-dependent
+"extra permittivity"
+
+$$
+\kappa(E) = \kappa_0\,\sigma\!\left(\frac{|E|-E_{\mathrm{th}}}{w}\right), \qquad
+\sigma(x) = \frac{1}{1+e^{-x}}, \qquad
+g(E) = \kappa(E)\,E .
+$$
+
+$\kappa(E)\approx 0$ for $|E|\ll E_{\mathrm{th}}$ and saturates at $\kappa_0$ for $|E|\gg E_{\mathrm{th}}$;
+$w$ sets how gradual the turn-on is. Current parameters (`SystemOfEquations.h`):
+$\kappa_0 = 10^5$, $E_{\mathrm{th}} = 10$, $w = 5$ (all in scaled units).
+
+The damped, steady-state Poisson ODE is
+
+$$
+\lambda_0^2 \varepsilon_r \frac{dE}{dx}
+\;\textcolor{blue}{+\; \frac{d}{dx}\big[g(E)\big] \;+\; g(E)}
+\;=\; -\rho(x),
+$$
+
+with the damping contribution in blue. It has two parts, for two different reasons:
+
+- $\dfrac{d}{dx}[g(E)]$ — a *flux* term (extra field-dependent permittivity). This is what keeps the
+  scheme stable: a term built only from $g(E)$ *averaged* at a point would be blind to a
+  checkerboard field pattern ($g$ is odd, so $g(X)+g(-X)\equiv 0$); the flux-difference form does not
+  have that blind spot.
+- $g(E)$ — a direct zeroth-order source term. Needed because the flux term alone has no effect on a
+  field that is locally uniform (zero curvature), however large.
+
+Discretized at vertex $i$ (edge fields $E_i, E_{i-1}$, spacing $h$), both the residual and its
+Jacobian are formed analytically from $g$ and $g'(E) = \kappa(E)\,(1+|E|/w\cdot(1-\kappa(E)/\kappa_0))$:
+
+$$
+\text{damping}_i = \underbrace{\frac{g(E_i)-g(E_{i-1})}{h}}_{\text{flux term}} + \underbrace{\tfrac12\big(g(E_i)+g(E_{i-1})\big)}_{\text{source term}}.
+$$
+
+## 2. State at the Gummel → Newton handoff
+
+Potential and carrier densities at the exact point `TaskSteadyState::computeInitialGuess` hands off
+from `solveGummel(...)` to the subsequent coupled Newton solve
+(`TaskSteadyState.cpp:1705`, right after the `solveGummel` call returns). Data: `data/gummel_handoff.csv`.
+
+```{python}
+import csv
+import matplotlib.pyplot as plt
+
+def load(path):
+    with open(path) as f:
+        return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+
+rows = load("data/gummel_handoff.csv")
+x = [r["x_nm"] for r in rows]
+psi = [r["potential"] for r in rows]
+n = [r["n"] for r in rows]
+p = [r["p"] for r in rows]
+interface_x = max(r["x_nm"] for r in rows if r["layer"] == 0)
+
+BLUE, ORANGE, GRID = "#2a78d6", "#eb6834", "#e3e2dd"
+
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7, 7), sharex=True)
+ax1.plot(x, psi, color=BLUE, linewidth=2)
+ax1.axvline(interface_x, color="#52514e", linewidth=1, linestyle="--")
+ax1.set_ylabel("potential (scaled units)")
+ax1.set_title("Potential at Gummel → Newton handoff")
+ax1.grid(True, color=GRID, linewidth=0.8)
+
+ax2.plot(x, n, color=BLUE, linewidth=2, label="electrons (n)")
+ax2.plot(x, p, color=ORANGE, linewidth=2, label="holes (p)")
+ax2.axvline(interface_x, color="#52514e", linewidth=1, linestyle="--")
+ax2.set_yscale("log")
+ax2.set_xlabel("position (nm)")
+ax2.set_ylabel("density (scaled units)")
+ax2.set_title("Carrier densities at Gummel → Newton handoff")
+ax2.legend(frameon=False)
+ax2.grid(True, color=GRID, linewidth=0.8)
+fig.tight_layout()
+```
+
+The potential is smooth; electrons and holes swap by ~20 orders of magnitude right at the
+SnOx/PEDOT:PSS interface.
+
+## 3. First Newton steps after handoff
+
+Same quantities for the first six iterations of the subsequent coupled Newton solve
+(`TaskSteadyState::solveNewton`, right after each `newtonSolver.solve(...)` call). Data:
+`data/newton_step_0.csv` … `newton_step_5.csv`.
+
+```{python}
+import matplotlib.colors as mcolors
+
+NSTEPS = 6
+steps = [load(f"data/newton_step_{i}.csv") for i in range(NSTEPS)]
+ramp = [mcolors.to_hex(c) for c in
+        [mcolors.LinearSegmentedColormap.from_list("seq", ["#b7d4f4", "#0b3d7a"])(i / (NSTEPS - 1))
+         for i in range(NSTEPS)]]
+
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.5, 8), sharex=True)
+for i, rows in enumerate(steps):
+    x = [r["x_nm"] for r in rows]
+    ax1.plot(x, [r["potential"] for r in rows], color=ramp[i], linewidth=2, label=f"step {i+1}")
+ax1.set_ylabel("potential (scaled units)")
+ax1.set_title("Potential — first Newton steps after handoff")
+ax1.legend(frameon=False, ncol=3, fontsize=9)
+ax1.grid(True, color=GRID, linewidth=0.8)
+
+for i, rows in enumerate(steps):
+    x = [r["x_nm"] for r in rows]
+    ax2.plot(x, [r["n"] for r in rows], color=ramp[i], linewidth=2)
+ax2.set_yscale("log")
+ax2.set_xlabel("position (nm)")
+ax2.set_ylabel("electron density n (log)")
+ax2.set_title("Electron density — first Newton steps after handoff")
+ax2.grid(True, color=GRID, linewidth=0.8)
+fig.tight_layout()
+```
+
+Step 1 already overshoots to $\psi \approx -1.76\times10^5$ at the left boundary; by step 2 a sharp
+electron-density spike ($\sim2.8\times10^{13}$) has developed exactly at the interface vertex and
+persists — a few iterations later the solve fails with a structurally singular Jacobian.
+
+::: {.callout-note}
+## Fading out the damping does not reproduce the failure
+
+To check whether the field damping was merely masking the same instability during Gummel, we ran an
+extra 500 Gummel iterations past the normal handoff point, linearly fading the damping amplitude
+$\kappa_0$ from its full value to exactly zero. Field and potential drifted smoothly
+(max$|E|$: 4.2 → 8.9; $\psi(0)$: $-2.27 \to -4.28$) with no sign of blow-up at any point, including at
+$\kappa_0=0$. Whatever makes Gummel stable here, it is not the field damping.
+:::
+
+## 4. The left-boundary current equation
+
+The equation that actually fails is the current-source boundary condition at the left contact
+(`ElectricalCircuit::get_FcurrentSource_leftBoundary`), which replaces the usual Poisson boundary
+condition there. Row 0 of the coupled Jacobian showed $\partial F/\partial n$ about 1000$\times$
+larger than $\partial F/\partial\psi$ — this section derives that equation symbolically, continuous
+and Scharfetter–Gummel-discretized, and checks the code's analytic Jacobian against `sympy`'s
+automatic differentiation.
+
+**Continuous form.** The left contact enforces total current = applied current:
+
+$$
+J_n(0) + J_p(0) = J_{\mathrm{applied}}, \qquad
+J_n = q\mu_n n E + qD_n\frac{dn}{dx}, \quad
+J_p = q\mu_p p E - qD_p\frac{dp}{dx}, \quad E=-\frac{d\psi}{dx}.
+$$
+
+**Discretized (Scharfetter–Gummel) form**, at the first cell $[x_0,x_1]$, $h=x_1-x_0$, Bernoulli
+function $B(x)=x/(e^x-1)$:
+
+$$
+J_{n,\mathrm{raw}} = \frac{D_n}{h}\big[B(\psi_1-\psi_0)\,n_1 - B(\psi_0-\psi_1)\,n_0\big], \qquad
+J_{p,\mathrm{raw}} = \frac{D_p}{h}\big[B(\psi_0-\psi_1)\,p_1 - B(\psi_1-\psi_0)\,p_0\big].
+$$
+
+The code scales these to physical current and forms the residual (steady state, current source,
+no parallel R/C — the case here):
+
+$$
+J_n = J_{n,\mathrm{raw}}\,J_n^0, \quad J_p = J_{p,\mathrm{raw}}\,J_p^0, \quad
+F = -\left(1 - \frac{A(J_p-J_n)}{I_{\mathrm{applied}}}\right).
+$$
+
+```{python}
+import sympy as sp
+
+psi0, psi1, n0, n1, p0, p1 = sp.symbols('psi0 psi1 n0 n1 p0 p1', real=True)
+Dn, Dp, h, T, g3n, g3p = sp.symbols('D_n D_p h T g3_n g3_p', positive=True)
+J0n, J0p, A, Iapp = sp.symbols('J0_n J0_p A I_applied', real=True)
+
+def B(x):
+    return x / (sp.exp(x) - 1)
+
+arg_n = (psi0 - psi1) / (T * g3n)   # electron Bernoulli argument
+arg_p = (psi1 - psi0) / (T * g3p)   # hole Bernoulli argument (opposite sign: opposite drift direction)
+
+Jn_raw = Dn / h * (B(-arg_n) * n1 - B(arg_n) * n0)
+Jp_raw = Dp / h * (B(-arg_p) * p1 - B(arg_p) * p0)
+
+Jn = Jn_raw * J0n
+Jp = Jp_raw * J0p
+F = -(1 - A * (Jp - Jn) / Iapp)
+
+# exact values read from the running code at the Gummel -> Newton handoff state
+subs = {
+    Dn: 1.0, Dp: 1.0, h: 7.6923076923e-03, T: 1.0, g3n: 1.0, g3p: 1.0,
+    J0n: -1.2744452308e+08, J0p: -6.3722261538e+06,
+    A: 1.0e-06, Iapp: -2.0000000000e-04,
+    psi0: -2.2697126878, psi1: -2.2542959461,
+    n0: 1.0000000000e-03, n1: 1.0155240276e-03,
+    p0: 3.6512364754e-49, p1: 5.7136461018e-47,
+}
+
+print(f"F = {float(F.evalf(subs=subs)):.3e}   (code: -1.537e-08; both ~0, as expected at a converged state)")
+print()
+for name, var in [("dF/dpsi0", psi0), ("dF/dpsi1", psi1), ("dF/dn0", n0),
+                  ("dF/dn1", n1), ("dF/dp0", p0), ("dF/dp1", p1)]:
+    print(f"{name:9s} = {float(sp.diff(F, var).evalf(subs=subs)):+.6e}")
+```
+
+The six derivatives above reproduce the code's analytic Jacobian entries (`-8.347863e+04`,
+`+8.347863e+04`, `+8.347913e+07`, `-8.220203e+07`, `-4.110101e+06`, `+4.173957e+06`) exactly, in both
+sign and magnitude. Together with the earlier finite-difference check, this confirms the boundary
+Jacobian is implemented correctly — the 1000$\times$ imbalance is a real, verified property of the
+equation at this state, not a bug.
+
+## 5. A one-dimensional null space, independent of the boundary formulation
+
+We also tried reformulating the left-boundary current as its own explicit state variable
+(`jn_tilde`, avoiding the algebraic elimination of $J_n$ into the circuit row) to see whether that
+removes the 1000$\times$ imbalance's consequences. It doesn't change the outcome: the coupled Newton
+solver still fails on the same bias point (`SnOx_no_trap_62`, deep into the current-sourced branch)
+either way — with the reformulation the first step blows up to a less extreme (but still wrong) state
+and then stalls, `norm(F)` flooring at ~$1.5\times10^{-5}$ without converging; without it, the
+original inline formulation. As shown below, this is because a *different, independent* near-singular
+direction dominates the first coupled-Newton step, one that the boundary reformulation can't touch.
+
+At the first coupled-Newton step after the stall's Gummel handoff, the row-scaled Jacobian's SVD
+has exactly one singular value at machine-zero, $4\times10^{8}$ below the next one — a
+one-dimensional near-null space, same signature as the classical Gummel-only Poisson floating-potential
+mode.
+
+```{python}
+# first line of this file is a "# singular_value=..." comment, so skip it before the CSV header
+import csv
+with open("data/oscillation/nullvec_0.csv") as f:
+    f.readline()
+    nullvec_rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+
+EQU_POISSON, EQU_CC, CC_ELECTRON, CC_HOLE = 1, 3, 1, 2
+
+def group(equType, cctype=None):
+    sel = [r for r in nullvec_rows if r["equType"] == equType and (cctype is None or r["cctype"] == cctype)]
+    sel.sort(key=lambda r: r["iLayerTh"] * 100 + r["iVertex"])
+    return sel
+
+fig, axes = plt.subplots(3, 1, figsize=(7.5, 8), sharex=True)
+for ax, (name, g) in zip(axes, [("potential", group(EQU_POISSON)),
+                                ("electron density", group(EQU_CC, CC_ELECTRON)),
+                                ("hole density", group(EQU_CC, CC_HOLE))]):
+    ax.plot(range(len(g)), [r["component"] for r in g], color=BLUE, linewidth=2)
+    ax.set_ylabel(name)
+    ax.grid(True, color=GRID, linewidth=0.8)
+axes[-1].set_xlabel("mesh node index (SnOx then PEDOT:PSS)")
+axes[0].set_title("Null vector: smooth potential ramp, density response only at the interface")
+fig.tight_layout()
+```
+
+**What the mode is.** The potential component is piecewise-linear with a slope ratio across the
+material interface of 3.75 — matching $\varepsilon_{\mathrm{SnOx}}/\varepsilon_{\mathrm{PEDOT:PSS}}
+= 9.86/2.7 = 3.65$ to within mesh error. That is the signature of the homogeneous equation
+$\nabla\!\cdot(\varepsilon\nabla\,\delta\psi)=0$: a pure "floating potential" gauge freedom of
+Poisson's equation, constrained only by genuine Dirichlet references. Confirmed independent of holes
+and of the boundary reformulation: eliminating either via Schur complement (exact algebra, not an
+approximation) reproduces the identical spectrum and null-vector shape.
+
+**Why it isn't pinned.** Of the two electrical boundaries, only the right contact (grounded) is a
+Dirichlet condition; the left is current-sourced (a flux condition, insensitive to an absolute
+potential offset near equilibrium). The SnOx/PEDOT:PSS interface condition (continuity of $\psi$ and
+of $\varepsilon\,d\psi/dx$) is a *relative* constraint by construction and, like the bulk equation
+itself, cannot fix an absolute reference either. Normally the nonlinear feedback through $n(\psi)$
+into Poisson's charge term would break the degeneracy — but bulk SnOx electron density sits exactly
+at the full-ionization doping level ($n\approx 10^{-3}$ scaled $=$ `DDoping`$/$`DensityScaling`
+$= 10^{21}/10^{24}$), saturated and insensitive to small $\psi$ shifts. That turns the bulk SnOx
+equation into an uncoupled Laplace problem for this mode, pinned to zero only at the grounded contact
+and free everywhere else — with the only real density response appearing right at the interface,
+where band alignment forces $n$ away from the doping level.
+
+::: {.callout-note}
+## Not a scaling artifact, not tied to the boundary formulation, holes irrelevant
+
+Eliminating the left-boundary current variable from the raw Jacobian via Schur complement
+(algebraically identical to the original inline elimination of $J_n$ into the circuit row)
+reproduces the same near-zero singular value and null-vector shape to 4+ significant figures.
+Separately eliminating all hole-density rows/columns does the same. Both confirm the singularity is
+an inherent property of the bulk SnOx Poisson/electron-continuity equations at this operating point —
+unrelated to how the boundary current is formulated and to holes. (We prototyped the explicit-current
+reformulation to check this, then reverted it — it fixes a real, separate Jacobian imbalance at the
+boundary row, but doesn't touch this mode, so it isn't carried forward here.)
+:::
+
+## 6. Linearized equations around a uniform background, both layers, both carriers
+
+Steady state, no bulk recombination. Per layer, background $\psi_0,n_0,p_0$ constant ($E_0=0$);
+perturbations $\delta\psi,\delta n,\delta p$. Subscripts $L$ = SnOx, $R$ = PEDOT:PSS.
+
+$$
+J_n = q\mu_n n E + qD_n\frac{dn}{dx}, \qquad J_p = q\mu_p p E - qD_p\frac{dp}{dx}, \qquad \frac{d\psi}{dx}=-E,
+$$
+$$
+\frac{dJ_n}{dx}=0, \qquad \frac{dJ_p}{dx}=0, \qquad
+\frac{dE}{dx} = \frac{q}{\varepsilon}(p-n+N_D-N_A).
+$$
+
+Six first-order unknowns per layer: $n,p,J_n,J_p,\psi,E$.
+
+**Gummel-converged background.** $n_{0,L}=N_{D,L}$, $p_{0,L}=0$ (SnOx, n-type);
+$p_{0,R}=N_{A,R}$, $n_{0,R}=0$ (PEDOT:PSS, p-type) — matching the measured handoff values
+($n_{0,L}\approx p_{0,R}\approx10^{-3}$ scaled, $p_{0,L}\approx n_{0,R}\approx0$). Both layers are
+individually charge-neutral: $\rho_{0,L}=q(0-N_{D,L}+N_{D,L})=0$ and
+$\rho_{0,R}=q(N_{A,R}-0-N_{A,R})=0$. Background field $E_0=0$ (constant $\psi_0$) in both layers.
+
+**Linearized, left layer (SnOx)**, $V_{th,L}=D_{n,L}/\mu_{n,L}$:
+$$
+\frac{d\,\delta n_L}{dx} = \frac{\delta J_{n,L}}{qD_{n,L}} - \textcolor{blue}{\frac{N_{D,L}}{V_{th,L}}\delta E_L},
+\qquad
+\frac{d\,\delta p_L}{dx} = -\frac{\delta J_{p,L}}{qD_{p,L}},
+$$
+$$
+\frac{d\,\delta J_{n,L}}{dx} = 0, \qquad \frac{d\,\delta J_{p,L}}{dx} = 0, \qquad
+\frac{d\,\delta \psi_L}{dx} = -\delta E_L, \qquad
+\frac{d\,\delta E_L}{dx} = \frac{q}{\varepsilon_L}(\delta p_L - \delta n_L).
+$$
+
+**Linearized, right layer (PEDOT:PSS)**, $V_{th,R}=D_{p,R}/\mu_{p,R}$:
+$$
+\frac{d\,\delta n_R}{dx} = \frac{\delta J_{n,R}}{qD_{n,R}},
+\qquad
+\frac{d\,\delta p_R}{dx} = \textcolor{blue}{\frac{N_{A,R}}{V_{th,R}}\delta E_R} - \frac{\delta J_{p,R}}{qD_{p,R}},
+$$
+$$
+\frac{d\,\delta J_{n,R}}{dx} = 0, \qquad \frac{d\,\delta J_{p,R}}{dx} = 0, \qquad
+\frac{d\,\delta \psi_R}{dx} = -\delta E_R, \qquad
+\frac{d\,\delta E_R}{dx} = \frac{q}{\varepsilon_R}(\delta p_R - \delta n_R).
+$$
+
+The blue terms are the only $\delta E$-coupling, each proportional to its layer's *majority*-carrier
+background; $\delta p_L$'s and $\delta n_R$'s equations have none — pure diffusion, decoupled from
+$\delta E$. Only $(\delta\psi_L,\delta n_L)$ in SnOx and $(\delta\psi_R,\delta p_R)$ in PEDOT:PSS
+remain field-coupled pairs.
+
+**Boundary conditions** (true device edges only — each layer is Ohmic/equilibrium-pinned for
+densities at its own outer contact, regardless of voltage- vs. current-drive, which only changes how
+$\psi$ is tied to the circuit):
+$$
+\text{left (}x=0\text{):}\quad \delta n_L(0)=0,\ \ \delta p_L(0)=0,\ \ \delta J_{n,L}(0)+\delta J_{p,L}(0) = 0,
+$$
+$$
+\text{right (}x=1\text{):}\quad \delta n_R(1)=0,\ \ \delta p_R(1)=0,\ \ \delta\psi_R(1)=0.
+$$
+
+**Interface conditions** ($x=d$): continuity of $\psi$ and of displacement flux; continuity of each
+carrier's current (no interface recombination); and the LUMO/HOMO-offset density-transfer relations
+from the previous discussion:
+$$
+\delta\psi_L(d)=\delta\psi_R(d), \qquad
+\varepsilon_L\frac{d\,\delta\psi_L}{dx}\Big|_d = \varepsilon_R\frac{d\,\delta\psi_R}{dx}\Big|_d, \qquad
+J_{n,L}(d)=J_{n,R}(d), \qquad J_{p,L}(d)=J_{p,R}(d),
+$$
+$$
+\delta n_R(d) = Q\,\delta n_L(d), \qquad \delta p_R(d) = R\,\delta p_L(d).
+$$
+
+$Q,R$ come from the LUMO/HOMO offset between the materials (fixed, not background-derived — the
+background densities satisfy the same relation, $n_{0,R}=Q\,n_{0,L}$, $p_{0,R}=R\,p_{0,L}$, because
+the finite relations $n_R(d)=Q\,n_L(d)$, $p_R(d)=R\,p_L(d)$ are already linear in $n_L,p_L$, so the
+perturbation equations above follow exactly, with the same $Q,R$). $Q\ll1$ here (electrons deeply
+minority on the PEDOT:PSS side). $Q=1/R$ would require equal LUMO and HOMO offsets (a rigid band
+shift); here SnOx/PEDOT:PSS have unequal gaps (3.3 eV vs 2.0 eV), so that is not expected to hold
+exactly — $R$ to be pinned down in the follow-up document.
+
+**Count:** two layers $\times$ six first-order unknowns ($n,p,J_n,J_p,\psi,E$) each $=12$ conditions
+needed; 6 boundary (3 left + 3 right) + 6 interface (above) $=12$. Consistent.
+
+**$\delta p_L\equiv0$ and $\delta n_R\equiv0$ are derived, not assumed.** Each is governed by a
+decoupled $d^2(\cdot)/dx^2=0$ equation (pure diffusion — its own current is forced constant, and
+zero by the interface relation to a vanishing majority-side partner's-partner), vanishing at *both*
+ends of its own layer (one true boundary condition + one interface condition): a linear function
+with two zeros is identically zero. That is also why $\delta n_L(d)=0$ and $\delta p_R(d)=0$ hold —
+not imposed directly, but forced by $Q,R\neq0$ together with $\delta n_R\equiv0,\ \delta p_L\equiv0$.
+
+**Left-layer bulk modes.** Setting matching aside, the general solution of the left layer's
+4-dimensional bulk system splits into three pieces: a resistive/Ohmic mode (current
+$J_1=\delta J_{n,L}$, uniform field, no density response), a pair of screened-charge modes ($A,B$,
+zero net current, $k_L^2=qN_{D,L}/(\varepsilon_LV_{th,L})$), and the trivial additive constant in
+$\psi$:
+$$
+\delta n_L(x) = A\cosh(k_Lx)+B\sinh(k_Lx), \qquad
+\delta E_L(x) = \underbrace{\frac{J_1}{q\mu_{n,L}N_{D,L}}}_{\text{(a) Ohmic}}
+\underbrace{-\,\frac{V_{th,L}}{N_{D,L}}k_L\big[A\sinh(k_Lx)+B\cosh(k_Lx)\big]}_{\text{(b) screened charge}},
+$$
+$$
+\delta\psi_L(x) = \underbrace{\delta\psi_L(0)}_{\text{(c)}} + \frac{J_1}{q\mu_{n,L}N_{D,L}}x
++ \frac{V_{th,L}}{N_{D,L}}\big[A(\cosh(k_Lx)-1)+B\sinh(k_Lx)\big].
+$$
+
+**Fixing the mode.** The left boundary condition $\delta J_{n,L}(0)+\delta J_{p,L}(0)=0$, together
+with $\delta J_{p,L}\equiv0$ (just established), gives $\delta J_{n,L}(0)=0$; since $\delta J_{n,L}$
+is constant along $x$ (bulk current continuity), $J_1\equiv0$ everywhere — mode (a) is absent, for
+*all* $x$, not just at the boundary. That leaves only the screened-charge pair. The remaining true
+boundary condition $\delta n_L(0)=0$ then kills the $\cosh$ piece directly ($\delta n_L(0)=A$), so
+$A=0$:
+$$
+\delta n_L(x) = B\sinh(k_Lx), \qquad
+\delta E_L(x) = -\frac{V_{th,L}}{N_{D,L}}Bk_L\cosh(k_Lx), \qquad
+\delta\psi_L(x) = \delta\psi_L(0) + \frac{V_{th,L}}{N_{D,L}}B\sinh(k_Lx).
+$$
+
+One free constant ($B$) plus the additive $\delta\psi_L(0)$ remain — two parameters, matching the
+left layer's 4 bulk unknowns minus the 2 conditions just used ($J_1=0$, $A=0$); the interface
+conditions (and the mirror derivation for the right layer) fix the rest.
+
+**An Ascher (1995) conditioning argument.** Write $\delta n_L=c_+e^{k_Lx}+c_-e^{-k_Lx}$,
+$c_\pm=(A\pm B)/2$: $e^{+k_Lx}$ grows toward the interface, $e^{-k_Lx}$ decays toward it. The true
+condition $\delta n_L(0)=0$ gives $A=0$, i.e. $c_+=-c_-=B/2$ — it fixes the *growing* mode's
+amplitude using data at $x=0$, the end where that mode is *smallest*. That is precisely Ascher's
+recipe for an ill-conditioned two-point BVP: a well-conditioned choice would pin the growing mode at
+$x=d$ (where it's large) and leave $x=0$ for the decaying one; instead the device's Ohmic contact
+pins density at the far contact, not at the interface. Quantitatively mild on its own here
+($k_Ld\approx0.4$, so $e^{k_Ld}\approx1.5$) — but the identical mechanism, with $Q,R\sim
+e^{\mp\Delta E_{\mathrm{LUMO/HOMO}}/V_{th}}$ in place of $e^{\pm k_Ld}$, operates across the interface
+itself, where the exponent is $\mathcal{O}(40\text{--}100)$ rather than $\mathcal{O}(1)$. That is very
+likely where most of the measured $10^{15}$–$10^{17}$ ill-conditioning actually comes from.
+
+The left current condition constrains only a combination of currents, never $\delta\psi$ itself —
+the mechanism behind Section 5: nothing in this BVP pins the absolute offset of $\delta\psi_L$. Full
+derivation (solving this system, exhibiting the null mode explicitly, Scharfetter–Gummel-discretized)
+in a follow-up document.
+
+::: {.callout-note}
+## Why this mode doesn't appear in Gummel iteration
+
+Gummel freezes densities while solving Poisson (and freezes $\psi$ while solving each continuity
+equation) — the two physics are never solved together. With $n,p$ frozen, $\delta n\equiv\delta
+p\equiv0$ by construction: the screened-charge mode (b) simply isn't an option, leaving only the
+Ohmic mode (a) and the trivial gauge (c). Mode (a) has a genuine, well-conditioned sensitivity to the
+left boundary current condition ($\delta J_{n,L}(0)=q\mu_{n,L}N_{D,L}\,\delta E_L$, nonzero since
+$N_{D,L}\neq0$) with no competing channel to hide in, so the slope is robustly pinned, and the right
+contact's Dirichlet condition pins the rest — a well-conditioned, non-degenerate 2-parameter problem.
+
+The degeneracy only appears once $n$ and $\psi$ are solved *together*: enforcing $\delta
+J_{n,L}\equiv0$ (forced by the boundary condition, as derived above) kills mode (a) entirely, and
+mode (b) — zero net current *by construction* — then satisfies that same boundary condition for
+*any* amplitude $B$. Coupling doesn't just add a mode, it removes the mechanism that was pinning it.
+:::
+
+## 7. Would interface recombination fix it?
+
+Add a simple linear interface recombination term (electrons recombining at a rate set by an
+effective interface conductance $G_{\mathrm{rec}}$, proportional to the carrier available at the
+junction): current continuity becomes $J_{n,L}(d)-J_{n,R}(d)=qU_{\mathrm{int}}$, linearized as
+$$
+\delta J_{n,L}(d)-\delta J_{n,R}(d) = qG_{\mathrm{rec}}\,\delta n_L(d).
+$$
+The density-transfer relation $\delta n_R(d)=Q\,\delta n_L(d)$ is a separate (quasi-equilibrium,
+thermionic) condition and is unaffected by recombination. $\delta J_{n,L}\equiv0$ is also unaffected
+— it comes from the left boundary condition, upstream of the interface entirely. Combining with the
+right layer's own current, $\delta J_{n,R}(d)=-qD_{n,R}\,\delta n_R(d)/(1-d)$:
+$$
+\left[\frac{D_{n,R}Q}{1-d} + G_{\mathrm{rec}}\right]\delta n_L(d) = 0.
+$$
+
+Without recombination ($G_{\mathrm{rec}}=0$) the bracket is $D_{n,R}Q/(1-d)$ — tiny, since $Q\ll1$:
+$\delta n_L(d)$ is only weakly pinned, which is the near-degeneracy itself. With *fast* interface
+recombination ($G_{\mathrm{rec}}\gg D_{n,R}Q/(1-d)$), the bracket becomes $\mathcal{O}(G_{\mathrm{rec}})$
+— an $\mathcal{O}(1)$, non-exponentially-suppressed stiffness pinning $\delta n_L(d)\approx0$ directly
+at the junction. That is structurally the same fix as the Ohmic contact in Section 6's Gummel
+callout: a real, local, $\mathcal{O}(1)$ sink for the screened-charge mode, in place of the
+exponentially weak $Q$-mediated path all the way to the far contact.
+
+So: yes, in principle — but only if interface recombination is fast enough to dominate over $Q$. In
+`SnOx_no_trap_62` there is none (hence the name), so the near-degeneracy stands. This also predicts a
+testable diagnostic: adding interface recombination to this device should measurably shrink the
+near-zero singular value, in proportion to $G_{\mathrm{rec}}$, right up until it dominates $D_{n,R}Q/(1-d)$.
+
+## 8. Summary
+
+1. **Field damping gets Gummel past the initial transient, nothing more.** It tames the first Poisson
+update (where the raw initial guess produces a field large enough to break the subsequent
+electron-continuity step); it is not a continuous necessity — fading it to zero after that point
+changes nothing (Section 3).
+
+2. **The Gummel-converged solution sits on a near-degenerate direction of the fully-coupled
+steady-state equations** (Sections 5–6) — precisely, a *marginal/underdetermined* direction with an
+extremely weak restoring force, rather than a rigorously demonstrated dynamical instability (we never
+computed eigenvalues of the actual time-dependent system). SnOx bulk is charge-neutral/doping-pinned,
+so shifting $\psi$ there costs the Poisson charge balance almost nothing, and the mode carries zero
+net current by construction, so current continuity doesn't push back either.
+
+3. **Gummel's split architecture structurally cannot access this mode**: freezing densities during
+Poisson's sub-solve removes the screened-charge mode as an option entirely, leaving only the
+well-conditioned Ohmic mode (Section 6 callout). The fully-coupled Newton Jacobian *can* access it,
+and because it's nearly unconstrained, the first linear solve computes an enormous correction along
+it — the observed first-step blow-up (Section 5). Coupling doesn't add a problem; it removes the
+mechanism that was hiding one.
+
+4. **Interface recombination is the missing restoring force** (Section 7); absent it, as in
+`SnOx_no_trap_62`, the near-degeneracy persists regardless of how the left boundary condition is
+formulated — confirmed by exact Schur-complement elimination, independent of both the boundary
+reformulation we tried and reverted, and of holes (Section 5 callout).
+
+
