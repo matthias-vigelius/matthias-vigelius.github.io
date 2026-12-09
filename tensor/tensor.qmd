@@ -1,0 +1,252 @@
+---
+title: "Setfos tensor library"
+
+filters:
+- diagram
+
+format:
+  revealjs: 
+    slide-number: true
+    preview-links: auto
+    theme: moon
+    logo: images/fluxim.png
+    embed-resources: true
+
+diagram:
+  engine:
+    tikz:
+      header-includes: |
+          \usetikzlibrary{shapes.geometric, arrows, backgrounds, positioning, quotes}
+---
+
+## Eigen::Tensor
+
+```{.cpp}
+tempResults.aggregatedEParallel_tot_ =
+     (tempResults.eParallel_tot_
+      * tempResults.spectral_illumination_.cast<std::complex<double>>()
+           .reshape(Eigen::array<Eigen::Index, 3>{numLightSources, numWavelengths, 1})
+           .broadcast(Eigen::array<Eigen::Index, 3>{1, 1, x1GridSize}))
+        .sum(Eigen::array<int, 1>{0})
+     / (totSpectralIllumination.cast<std::complex<double>>()
+           .reshape(Eigen::array<Eigen::Index, 2>{numWavelengths, 1})
+           .broadcast(Eigen::array<Eigen::Index, 2>{1, x1GridSize}));
+```
+
+=> very cumbersome
+=> not type safe
+
+## Wrapper API for Eigen::Tensor
+Tensor has scalar type and any number of typed dimensions
+
+```{.cpp}
+Tensor<ScalarType, DIM, DIM, ...>
+```
+
+e.g.
+
+* `LIGHT_SOURCE`
+* `WAVELENGTH`
+* `LAYER_GRID`: Denotes a collection of layers.
+* `PER_LAYER_VALUE`: A value that exists per layer.
+* etc.
+
+## Usage
+
+```{.cpp}
+Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE> t1{10}, t2{10};
+t1.setRandom();
+t2.setRandom();
+
+const Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE> t3 =
+   t1 + t2;
+```
+
+Not yet implemented:
+
+```{.cpp}
+TaskAbsorptionParameters pars;
+
+Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE> t1{pars}, t2{pars};
+t1.setRandom();
+t2.setRandom();
+```
+
+## Slicing
+```{.cpp}
+   Tensor::Tensor<double,
+                  Tensor::TensorIndex::WAVELENGTH,
+                  Tensor::TensorIndex::LIGHT_SOURCE,
+                  Tensor::TensorIndex::PER_LAYER_VALUE>
+      t1{10, 20, 30};
+   t1.setRandom();
+
+   Tensor::Tensor<double,
+                  Tensor::TensorIndex::WAVELENGTH,
+                  Tensor::TensorIndex::LIGHT_SOURCE> t2{10, 20};
+   t2.setRandom();
+
+   const int chipIdx = 3;
+   t1.get<Tensor::TensorIndex::PER_LAYER_VALUE>(chipIdx) = t2;
+```
+
+## Broadcasting
+```{.cpp}
+Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE> t1{10};
+Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE,
+                       Tensor::TensorIndex::WAVELENGTH> t2{10, 20};
+t1.setRandom();
+t2.setRandom();
+
+const Tensor::Tensor<double, Tensor::TensorIndex::LIGHT_SOURCE,
+                             Tensor::TensorIndex::WAVELENGTH> t3 =
+   t1.broadcast(t2) + 3*t2;
+```
+
+## Reduction
+```{.cpp}
+Tensor::Tensor<double,
+               Tensor::TensorIndex::LIGHT_SOURCE,
+               Tensor::TensorIndex::WAVELENGTH>
+         spectral_illumination_{numLightSources, numWavelengths};
+
+spectral_illumination_.setRandom();
+const Tensor::Tensor<double, Tensor::TensorIndex::WAVELENGTH> sum
+   = spectral_illumination_.sum<Tensor::TensorIndex::LIGHT_SOURCE>();
+```
+
+## High-level operations
+```{.cpp}
+Tensor::Tensor<double,
+               Tensor::TensorIndex::LIGHT_SOURCE,
+               Tensor::TensorIndex::PER_LAYER_VALUE,
+               Tensor::TensorIndex::WAVELENGTH>
+   layers_absorb{noLightSources, noLayers, noWavelengths};
+
+Tensor::Tensor<double, Tensor::TensorIndex::WAVELENGTH>
+   illum_vector_photon{noWavelengths};
+illum_vector_photon.setRandom();
+
+const double deltax = 1.0;
+
+const Tensor::Tensor<double,
+                     Tensor::TensorIndex::LIGHT_SOURCE,
+                     Tensor::TensorIndex::PER_LAYER_VALUE>
+   integrated_spectrum = layers_absorb.integrate(illum_vector_photon,
+                                                 deltax);
+```
+
+## Layer grids
+
+![](images/layer_grid.svg){fig-align="center" style="box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); border-radius: 4px; background-color: azure;"}
+
+## Layer grids - Usage
+
+```{.cpp}
+   const std::vector<int> layerIndices = {0, 3, 4};
+   Tensor::Tensor<double,
+                  Tensor::TensorIndex::LIGHT_SOURCE,
+                  Tensor::TensorIndex::LAYER_GRID,
+                  Tensor::TensorIndex::WAVELENGTH>
+      t1{3, layerIndices, 5};
+   t1.setRandom();
+
+   const Tensor::Tensor<double,
+                        Tensor::TensorIndex::LIGHT_SOURCE,
+                        Tensor::TensorIndex::LAYER,
+                        Tensor::TensorIndex::WAVELENGTH>
+         t2 = t1.get<Tensor::TensorIndex::LAYER_GRID, 0>(layerIdx);
+```
+
+# Setfos Architecture
+
+## Why architecture?
+
+
+![](images/yolo.jpeg){fig-align="center" style="box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); border-radius: 4px; background-color: azure;"}
+
+=> Architecture shapes how we (and the customers) think about the product.
+
+## Language-oriented programming
+
+Programs should be written in domain-specific language
+
+Matlab:
+
+```
+A = [ 2 1  1;
+     -1 1 -1;
+      1 2  3];
+B = [2; 3; -10];
+X = linsolve(A,B)
+```
+
+Mathematica:
+
+```
+In[2]:= f[x_] := x^3.5
+In[3]:= D[f[x],x]
+Out[3]= 3.5*x^2.5
+In[7]:= g = Derivative[1][f]
+Out[7]= 3.5*#1^2.5 & 
+```
+
+Latex, SQL, ...
+
+## DSL in setfos
+
+High-level:
+
+* `.par` files
+* JSON schema
+
+Low-level:
+
+* Eigen
+* Tensor
+
+## DSL first
+
+Architecture design should be DSL design.
+
+Example:
+
+```{.cpp}
+template<> struct TaskTraits<TaskId::Discretization>
+  {
+     static constexpr std::array<TaskId, 1> dependencies{TaskId::WavelengthLayerThickness};
+
+     using ResultType = TaskDiscretizationCoupling;
+     using ParameterType = TaskDiscretizationParameters;
+     using TaskType = TaskDiscretization;
+
+     static constexpr char const* taskName = "Discretization";
+  };
+```
+
+(we already do that, it evolves naturally)
+
+## Potential example
+
+```{.cpp}
+constexpr auto AbsorptionCouplingType = members(
+    Member<LIGHT_SOURCE, WAVELENGTH>{.name = "Spectral value"},
+    Member<LIGHT_SOURCE> {.name = "Integrated spectrum",
+                          .output = GenOpticsTypes::SIOphotocurrentT},
+    Member<LIGHT_SOURCE, WAVELENGTH, LAYER_GRID>   {.name = "grid value"});
+
+using AbsorptionCoupling = Coupling<AbsorptionCouplingType>;
+
+AbsorptionCoupling m;
+m.get<"Spectral value">() = Tensor<..>;
+```
+
+Modern CPP can be expressive (albeit quirky..)
+
+## Abstraction level + DSL
+
+* Each abstraction level has own DSL
+* implemented DSL *restricts* number of operations on that level
+* One issue => one abstraction level
+* never touch several abstraction levels
+* if DSL doesn't support operation: change DSL first (and machinery)
